@@ -80,7 +80,8 @@ type GRPCConfig struct {
 	GID                *int     `toml:"gid"`
 	SecurityDescriptor string   `toml:"securityDescriptor"`
 
-	TLS TLSConfig `toml:"tls"`
+	TLS  TLSConfig  `toml:"tls"`
+	Auth AuthConfig `toml:"auth"`
 	// MaxRecvMsgSize int    `toml:"max_recv_message_size"`
 	// MaxSendMsgSize int    `toml:"max_send_message_size"`
 }
@@ -89,6 +90,11 @@ type TLSConfig struct {
 	Cert string `toml:"cert"`
 	Key  string `toml:"key"`
 	CA   string `toml:"ca"`
+}
+
+type AuthConfig struct {
+	Header string `toml:"header"`
+	Token  string `toml:"token"`
 }
 
 type OTELConfig struct {

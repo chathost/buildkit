@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/subtle"
 	"crypto/tls"
 	"crypto/x509"
 	stderrors "errors"
@@ -77,9 +78,12 @@ import (
 	tracev1 "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/health"
 	healthv1 "google.golang.org/grpc/health/grpc_health_v1"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/reflection"
+	"google.golang.org/grpc/status"
 	"tags.cncf.io/container-device-interface/pkg/cdi"
 )
 
@@ -341,10 +345,14 @@ func main() {
 			otelgrpc.WithMeterProvider(mp),
 			otelgrpc.WithPropagators(propagators),
 		)
+		authUnary, authStream, err := newAuthInterceptors(cfg.GRPC.Auth)
+		if err != nil {
+			return err
+		}
 		opts := []grpc.ServerOption{
 			grpc.StatsHandler(statsHandler),
-			grpc.ChainUnaryInterceptor(unaryInterceptor, grpcerrors.UnaryServerInterceptor),
-			grpc.StreamInterceptor(grpcerrors.StreamServerInterceptor),
+			grpc.ChainUnaryInterceptor(authUnary, unaryInterceptor, grpcerrors.UnaryServerInterceptor),
+			grpc.ChainStreamInterceptor(authStream, grpcerrors.StreamServerInterceptor),
 			grpc.MaxRecvMsgSize(defaults.DefaultMaxRecvMsgSize),
 			grpc.MaxSendMsgSize(defaults.DefaultMaxSendMsgSize),
 		}
@@ -787,6 +795,51 @@ func unaryInterceptor(ctx context.Context, req any, info *grpc.UnaryServerInfo, 
 		}
 	}
 	return resp, err
+}
+
+func newAuthInterceptors(auth config.AuthConfig) (grpc.UnaryServerInterceptor, grpc.StreamServerInterceptor, error) {
+	noopUnary := func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		return handler(ctx, req)
+	}
+	noopStream := func(srv any, ss grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+		return handler(srv, ss)
+	}
+
+	if auth.Header == "" && auth.Token == "" {
+		return noopUnary, noopStream, nil
+	}
+	if auth.Header == "" || auth.Token == "" {
+		return nil, nil, errors.New("you must specify both header and token for gRPC auth")
+	}
+
+	check := func(ctx context.Context) error {
+		md, ok := metadata.FromIncomingContext(ctx)
+		if !ok {
+			return status.Error(codes.Unauthenticated, "missing metadata")
+		}
+		vals := md.Get(auth.Header)
+		if len(vals) == 0 || subtle.ConstantTimeCompare([]byte(vals[0]), []byte(auth.Token)) != 1 {
+			return status.Errorf(codes.Unauthenticated, "unauthorized: invalid %s", auth.Header)
+		}
+		return nil
+	}
+
+	unary := func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		if err := check(ctx); err != nil {
+			return nil, err
+		}
+		return handler(ctx, req)
+	}
+
+	stream := func(srv any, ss grpc.ServerStream, _ *grpc.StreamServerInfo, handler grpc.StreamHandler) error {
+		if err := check(ss.Context()); err != nil {
+			return err
+		}
+		return handler(srv, ss)
+	}
+
+	bklog.L.Infof("gRPC auth enabled: requiring header %q", auth.Header)
+	return unary, stream, nil
 }
 
 func serverCredentials(cfg config.TLSConfig) (*tls.Config, error) {

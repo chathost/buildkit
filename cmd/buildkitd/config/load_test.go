@@ -24,6 +24,9 @@ debugAddress="debug.sock"
 gid=1234
 [grpc.tls]
 cert="mycert.pem"
+[grpc.auth]
+header="X-Auth-Token"
+token="mysecret"
 
 [otel]
 socketPath="/tmp/otel-grpc.sock"
@@ -92,6 +95,8 @@ searchDomains=["example.com"]
 	require.NotNil(t, cfg.GRPC.GID)
 	require.Equal(t, 1234, *cfg.GRPC.GID)
 	require.Equal(t, "mycert.pem", cfg.GRPC.TLS.Cert)
+	require.Equal(t, "X-Auth-Token", cfg.GRPC.Auth.Header)
+	require.Equal(t, "mysecret", cfg.GRPC.Auth.Token)
 
 	require.Equal(t, "/tmp/otel-grpc.sock", cfg.OTEL.SocketPath)
 
